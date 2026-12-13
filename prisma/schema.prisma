@@ -1,0 +1,173 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// Roles: ADMIN (owner, single by default) and CLIENT (read-only own records).
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  role         String // ADMIN | CLIENT
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  // A client user is bound to exactly one client record.
+  client        Client?        @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  clientId      String?        @unique
+  actorAudits   AuditLog[]     @relation("actor")
+  notifications Notification[]
+  recordedPayments Payment[]   @relation("recordedBy")
+
+  @@index([role, active])
+}
+
+model Client {
+  id         String   @id @default(cuid())
+  clientCode String   @unique // CL-1001 style, auto generated
+  fullName   String
+  phone      String
+  email      String?  @unique
+  address    String?
+  joiningDate DateTime @default(now())
+  status     String   @default("ACTIVE") // ACTIVE | INACTIVE
+  notes      String? // private admin notes, never exposed to clients
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  user      User?
+  loans     Loan[]
+  payments  Payment[]
+  receipts  Receipt[]
+  auditLogs AuditLog[]
+
+  @@index([fullName])
+  @@index([phone])
+  @@index([status])
+}
+
+model Loan {
+  id              String   @id @default(cuid())
+  loanCode        String   @unique
+  clientId        String
+  principal       Int // minor units (paise/cents)
+  interestRatePct Float    @default(0) // annual percentage, configurable
+  interestMethod  String   @default("FLAT") // NONE | FLAT | SIMPLE_REDUCING
+  frequency       String   @default("WEEKLY") // WEEKLY | MONTHLY
+  durationCount   Int // number of weekly/monthly instalments
+  disbursementDate DateTime
+  dueDate         DateTime
+  principalMethod String   @default("EQUAL_INSTALMENTS") // EQUAL_INSTALMENTS | BULLET
+  status          String   @default("ACTIVE") // ACTIVE | COMPLETED | OVERDUE
+  notes           String?
+  settledAt       DateTime?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  client         Client           @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  schedules      PaymentSchedule[]
+  payments       Payment[]
+  receipts       Receipt[]
+
+  @@index([clientId])
+  @@index([status])
+}
+
+model PaymentSchedule {
+  id            String   @id @default(cuid())
+  loanId        String
+  periodNumber  Int
+  dueDate       DateTime
+  principalDue  Int
+  interestDue   Int
+  paidAmount    Int      @default(0)
+  status        String   @default("PENDING") // PAID | PARTIAL | PENDING | OVERDUE
+
+  loan Loan @relation(fields: [loanId], references: [id], onDelete: Cascade)
+
+  @@unique([loanId, periodNumber])
+  @@index([dueDate, status])
+}
+
+model Payment {
+  id               String   @id @default(cuid())
+  loanId           String
+  clientId         String
+  paymentDate      DateTime
+  amount           Int // total received, minor units
+  principalAmount  Int      @default(0)
+  interestAmount   Int      @default(0)
+  otherAmount      Int      @default(0)
+  paymentType      String // INTEREST | PRINCIPAL | OTHER
+  method           String // CASH | UPI | BANK_TRANSFER
+  reference        String?
+  notes            String?
+  status           String   @default("CONFIRMED") // CONFIRMED | PENDING | VOID
+  submissionToken  String?  @unique // prevents duplicate submission
+  recordedById     String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  loan         Loan     @relation(fields: [loanId], references: [id], onDelete: Restrict)
+  client       Client   @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  recordedBy   User?    @relation("recordedBy", fields: [recordedById], references: [id], onDelete: SetNull)
+  receipt      Receipt?
+
+  @@index([clientId, paymentDate])
+  @@index([loanId, paymentDate])
+  @@index([status])
+}
+
+model Receipt {
+  id           String   @id @default(cuid())
+  receiptNo    String   @unique
+  paymentId    String   @unique
+  clientId     String
+  loanId       String
+  amount       Int
+  issuedAt     DateTime @default(now())
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  client  Client  @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  loan    Loan    @relation(fields: [loanId], references: [id], onDelete: Restrict)
+
+  @@index([clientId])
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  audience  String // ADMIN | CLIENT
+  type      String // PAYMENT_CONFIRMED | RECEIPT_READY | UPCOMING | OVERDUE | SUMMARY
+  title     String
+  body      String
+  read      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, read])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  action     String // CREATE | UPDATE | DELETE | VOID | LOGIN | EXPORT | RESTORE
+  entity     String // Loan | Payment | Client | User | System
+  entityId   String?
+  before     String?
+  after      String?
+  clientId   String?
+  createdAt  DateTime @default(now())
+
+  actor  User?  @relation("actor", fields: [actorId], references: [id], onDelete: SetNull)
+  client Client? @relation(fields: [clientId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([entity, entityId])
+}
